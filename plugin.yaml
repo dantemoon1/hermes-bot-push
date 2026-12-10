@@ -1,0 +1,21 @@
+name: hermes-bot-push
+label: Hermes Bot notifications
+kind: standalone
+version: 0.1.0
+description: >
+  Notifications for the Hermes Bot iPhone app. When a bot answers or waits for you, its words
+  are sealed on this machine (AES-256-GCM) with a key only your phone has, and sent to a relay
+  that passes them to Apple. The app sets this up by itself.
+author: The Hermes Bot authors, from hermex-push by Uzair Ansar
+license: MIT
+requires_hermes: ">=0.21.6"
+provides_hooks:
+  - pre_llm_call
+  - post_llm_call
+  - on_session_end
+  - pre_tool_call
+  - post_tool_call
+  - on_human_input_request
+  - on_human_input_resolved
+  - on_session_prompt
+  - on_session_prompt_settled
