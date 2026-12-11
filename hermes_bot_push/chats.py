@@ -66,12 +66,24 @@ def _open(path: Path) -> sqlite3.Connection:
     return db
 
 
+def _yaml(text: str) -> Any:
+    """Read with whichever reader this Hermes comes with: PyYAML until 1.0, ruamel.yaml since.
+    With neither, nothing is read, and a bot goes by its profile's name."""
+    try:
+        import yaml
+    except ImportError:
+        try:
+            from ruamel.yaml import YAML
+        except ImportError:
+            return None
+        return YAML(typ="safe", pure=True).load(text)
+    return yaml.safe_load(text)
+
+
 def _notes(home: Path) -> tuple[dict[str, Any], str]:
     """What the app keeps with the bot, and the bot's name."""
-    import yaml
-
     try:
-        data = yaml.safe_load((home / "profile.yaml").read_text(encoding="utf-8"))
+        data = _yaml((home / "profile.yaml").read_text(encoding="utf-8"))
     except Exception:
         data = None
     data = data if isinstance(data, dict) else {}

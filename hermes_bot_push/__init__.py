@@ -1,7 +1,7 @@
 """What the plugin's hooks and its dashboard route share."""
 
 PLUGIN = "hermes-bot-push"
-VERSION = "0.1.0"  # also in plugin.yaml and dashboard/manifest.json
+VERSION = "0.1.1"  # also in plugin.yaml and dashboard/manifest.json
 
 # The relay used unless the host names its own. While neither names one, pairing answers 409
 # and nothing is ever sent.
