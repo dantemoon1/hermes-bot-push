@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -25,7 +26,7 @@ GROUP_SOURCE, GROUP_TITLE = "bot_room", "Group: "
 # What graphical apps say they are. Someone in a terminal is looking at the answer.
 REGULAR_SOURCES = frozenset({"desktop", "gui", "ios"})
 # What works for a chat and is not one, whatever it was begun from.
-NOT_CHATS = frozenset({"subagent", "tool"})
+NOT_CHATS = frozenset({"subagent", "tool", "cron"})
 # What Hermes marks a session with that was begun from another and does not go on from it.
 _FORKS = ("_delegate_from", "_branched_from", "_reset_from")
 # A long chat goes on in a new session, whose parent is the one it goes on from.
@@ -48,12 +49,9 @@ class Chat:
 
 
 def current_home() -> Path:
-    """The folder of the bot whose hook is running."""
-    try:
-        from hermes_constants import get_hermes_home
-        return Path(get_hermes_home())
-    except Exception:
-        return hermes_root()
+    """The folder of the bot whose hook is running. A failed lookup must never pick the main bot."""
+    from hermes_constants import get_hermes_home
+    return Path(get_hermes_home())
 
 
 def profile_of(home: Path) -> str:
@@ -105,15 +103,33 @@ _ROW = ("SELECT id, title, source, hidden, parent_session_id, end_reason, model_
         "COALESCE((SELECT MAX(timestamp) FROM messages WHERE session_id = sessions.id), 0)) AS active FROM sessions WHERE ")
 
 
-def find(home: Path, *sessions: str) -> Optional[Chat]:
+def _known_home(home: Path) -> bool:
+    """A routine cannot take the default address just because its home is unrecognised."""
+    root = hermes_root().resolve()
+    profile = profile_of(home)
+    if profile == "default":
+        return home.parent.name != "profiles" and home.resolve() == root
+    return (bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile))
+            and home.resolve() == root / "profiles" / profile)
+
+
+def find(home: Path, *sessions: str, exact: bool = False, routine: bool = False) -> Optional[Chat]:
     """The chat any of ``sessions`` is (a session's id, or else its key); None if it is none of
     the app's, or if that cannot be told."""
     try:
+        if routine and not _known_home(home):
+            return None
         with closing(_open(home / "state.db")) as db:
             named = [session for session in sessions if session]
-            rows = (db.execute(_ROW + f"{column} = ?", (session,)).fetchone() for column in ("id", "session_key") for session in named)
+            columns = ("id",) if exact or routine else ("id", "session_key")
+            rows = (db.execute(_ROW + f"{column} = ?", (session,)).fetchone() for column in columns for session in named)
             row = next((row for row in rows if row is not None), None)
-            return None if row is None else _chat(db, home, row)
+            if row is None or (routine and row["source"] not in REGULAR_SOURCES):
+                return None
+            chat = _chat(db, home, row)
+            if routine and (chat is None or not chat.to.startswith("bot:")):
+                return None
+            return chat
     except Exception as error:
         logger.debug("hermes-bot-push: a session could not be looked up (%s)", type(error).__name__)
         return None

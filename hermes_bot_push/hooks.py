@@ -17,6 +17,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -24,7 +25,7 @@ from . import chats, keys, sealing, words
 from .chats import Chat
 from .later import Later
 from .relay import Sender, relay_url
-from .silence import is_silence, without_trailing_marker
+from .silence import is_silence, routine_silence, without_trailing_marker
 
 logger = logging.getLogger("hermes_bot_push")
 
@@ -45,6 +46,27 @@ TOOL_HOLD = 10.0
 KINDS = {"approval": "approval", "clarify": "clarify", "elicitation": "clarify", "sudo": "input", "secret": "input", "connect": "input"}
 
 _MOST_REPLIES = 1024
+
+
+@dataclass(frozen=True)
+class _Reply:
+    turn_id: str
+    routine: bool
+    response: Any = None
+
+    def matches(self, turn_id: str) -> bool:
+        # Some versions omit the id on the initial pre-hook. A known id
+        # must still win over a late completion from an earlier turn.
+        return self.turn_id == turn_id or (self.routine and not self.turn_id and self.response is None)
+
+
+def _muted(session_id: str) -> bool:
+    # The owning gateway can mute a diagnostic notice while it runs a real chat turn.
+    try:
+        from agent.notification_presentation import event_presentation_muted
+    except ImportError:
+        return False
+    return event_presentation_muted("message.complete", session_id)
 
 
 def _never_raises(hook: Callable[..., None]) -> Callable[..., None]:
@@ -79,8 +101,8 @@ class Push:
         self._relay = relay
         self._home = home
         self._clock = clock
-        # What each bot has just said, until its turn is over.
-        self._replies: OrderedDict[str, tuple[Any, Any]] = OrderedDict()
+        # The manager can serve many profiles. Session ids are local to each one's database.
+        self._replies: OrderedDict[tuple[Path, str], _Reply] = OrderedDict()
         # Only Later touches these. Resolutions can arrive with just a request id.
         self._waiting: OrderedDict[tuple[str, ...], str] = OrderedDict()
         self._last_change = 0
@@ -94,43 +116,79 @@ class Push:
     # -- turns
 
     @_never_raises
-    def pre_llm_call(self, *, session_id: str = "", **_: Any) -> None:
-        self._replies.pop(session_id, None)
-        # Answering again already: what it said just now is not its last word.
-        self._later.cancel(lambda key: key in (("turn", session_id), ("interrupt", session_id)))
+    def pre_llm_call(self, *, session_id: str = "", platform: str = "", user_message: Any = "",
+                     turn_id: str = "", **_: Any) -> None:
+        if not session_id or platform == "cron":
+            return
+        home = self._home()
+        self._replies.pop((home, session_id), None)
+        # A failed turn need not reach post_llm_call. Keep no job name or raw output.
+        routine = words.is_routine(user_message)
+        if routine:
+            self._remember(home, session_id, _Reply(turn_id, routine=True))
+        # A redirected reply is superseded. An independent refresh may stay silent, so
+        # replace a held reply only once that refresh actually has something to say.
+        pending = ("interrupt",) if routine else ("turn", "interrupt")
+        self._later.cancel(lambda key: key[0] in pending and key[1:] == (str(home), session_id))
 
     @_never_raises
-    def post_llm_call(self, *, session_id: str = "", user_message: Any = "", assistant_response: Any = "", **_: Any) -> None:
-        self._replies[session_id] = (user_message, assistant_response)
+    def post_llm_call(self, *, session_id: str = "", user_message: Any = "", assistant_response: Any = "",
+                      turn_id: str = "", platform: str = "", **_: Any) -> None:
+        if not session_id or platform == "cron":
+            return
+        home = self._home()
+        previous = self._replies.get((home, session_id))
+        routine = (previous and previous.matches(turn_id) and previous.routine) or words.is_routine(user_message)
+        response = None if words.is_from_a_bot(user_message) else assistant_response
+        self._remember(home, session_id, _Reply(turn_id, routine, response))
+
+    def _remember(self, home: Path, session_id: str, reply: _Reply) -> None:
+        self._replies[home, session_id] = reply
         while len(self._replies) > _MOST_REPLIES:
             self._replies.popitem(last=False)
 
     @_never_raises
     def on_session_end(self, *, session_id: str = "", completed: bool = False, interrupted: bool = False,
-                       failed: bool = False, turn_id: str = "", **_: Any) -> None:
-        said = self._replies.pop(session_id, None)
-        if not session_id:
+                       failed: bool = False, turn_id: str = "", platform: str = "", task_id: str = "", **_: Any) -> None:
+        # Cron's worker runs before Hermes decides whether and where to deliver. Only the
+        # receiving Bot Chat's own turn has a reply a tap can open.
+        if not session_id or platform == "cron":
             return
+        home = self._home()
+        said = self._replies.get((home, session_id))
+        if said is not None:
+            if not said.matches(turn_id):
+                return
+            del self._replies[home, session_id]
+        routine = said is not None and said.routine
         # A stopped tool or prompt need not settle. Never send a held question after its turn.
         self._later.cancel(lambda key: key[:2] == ("tool", session_id) or
                            (key[0] == "asked" and session_id in key[2:]))
         if interrupted or failed or completed:
             phase = "stopped" if interrupted else "failed" if failed else "finished"
-            home, at = self._home(), self._clock()
+            at = self._clock()
             # A redirect interrupts the old turn just before the next pre_llm_call.
             # Let the next call cancel the stop, preserving the activity through the handoff.
-            key = ("interrupt", session_id) if interrupted else ("end", object())
-            self._later.after(HOLD if interrupted else 0, key, lambda: self._end(home, session_id, phase, at))
-        if interrupted:
+            key = ("interrupt", str(home), session_id) if interrupted else ("end", object())
+            self._later.after(HOLD if interrupted else 0, key, lambda: self._end(home, session_id, phase, at, routine))
+        if interrupted or (routine and _muted(task_id or session_id)):
             return
         about = f"{session_id}:{turn_id or self._clock()}"
+        if routine:
+            about = f"routine:{chats.profile_of(home)}:{about}"
         if failed:
-            self._hold(("turn", session_id), HOLD, "turn_error", about, (session_id,), words.FAILED)
+            kind, body = "turn_error", words.FAILED
         elif completed and said is not None:
-            asked, reply = said[0], words.as_text(said[1])
-            if not reply.strip() or is_silence(reply) or words.is_from_a_bot(asked):
+            reply = words.as_text(said.response)
+            if not reply.strip() or is_silence(reply):
                 return
-            self._hold(("turn", session_id), HOLD, "reply", about, (session_id,), words.reply(without_trailing_marker(reply)))
+            kind, body = "reply", words.reply(without_trailing_marker(reply))
+            if routine and (routine_silence(reply) or words.routine_acknowledgement(body)):
+                return
+        else:
+            return
+        key = ("turn", str(home), session_id)
+        self._later.after(HOLD, key, lambda: self._notify(home, key, kind, about, (session_id,), body, routine=routine))
 
     # -- waiting
 
@@ -178,10 +236,10 @@ class Push:
 
         self._later.after(0, ("resume", object()), resume)
 
-    def _end(self, home: Path, session: str, phase: str, at: float) -> None:
+    def _end(self, home: Path, session: str, phase: str, at: float, routine: bool) -> None:
         if not keys.is_paired():
             return
-        chat = chats.find(home, session)
+        chat = chats.find(home, session, exact=routine, routine=routine)
         if chat is None or chat.is_group:
             return
         for key in [key for key, to in self._waiting.items() if to == chat.to]:
@@ -204,11 +262,12 @@ class Push:
             self._later.cancel(lambda held: held[:2] == key[:2])
         self._later.after(delay, key, lambda: self._notify(home, key, kind, about, sessions, body))
 
-    def _notify(self, home: Path, key: tuple[str, ...], kind: str, about: str, sessions: tuple[str, ...], body: str) -> None:
+    def _notify(self, home: Path, key: tuple[str, ...], kind: str, about: str, sessions: tuple[str, ...], body: str,
+                *, routine: bool = False) -> None:
         relay = self._relay()
         if not relay or not keys.is_paired():
             return
-        chat = chats.find(home, *sessions)
+        chat = chats.find(home, *sessions, exact=key[0] == "turn", routine=routine)
         if chat is None:
             return
         if kind in ("reply", "turn_error"):
@@ -218,7 +277,8 @@ class Push:
         elif chat.is_group and kind != "approval":
             return
         mine = keys.load_or_make_keys()
-        self._send(relay, mine, kind, about, chat, body, request=about if key[0] == "asked" else "")
+        self._send(relay, mine, kind, about, chat, body, request=about if key[0] == "asked" else "",
+                   require_sealed=routine)
         if key[0] in ("asked", "tool"):
             already_waiting = chat.to in self._waiting.values()
             self._waiting[key[:2] if key[0] == "asked" else key] = chat.to
@@ -235,13 +295,17 @@ class Push:
             "thread_id": sealing.opaque_id("thread", to, mine),
         })
 
-    def _send(self, relay: str, mine: keys.Keys, kind: str, about: str, chat: Chat, body: str, request: str) -> None:
+    def _send(self, relay: str, mine: keys.Keys, kind: str, about: str, chat: Chat, body: str, request: str,
+              *, require_sealed: bool = False) -> None:
         said = {"v": 1, "title": words.title(chat.title), "body": body, "to": chat.to}
         if chat.root:
             said["root"] = chat.root
         # A malformed id must not crowd the rest of a banner out of Apple's payload.
         if isinstance(request, str) and request and len(request.encode("utf-8")) <= 512:
             said["request"] = request
+        sealed = sealing.seal(said, mine)
+        if require_sealed and sealed is None:
+            return
         event = {
             "v": 1, "kind": kind,
             "event_id": sealing.opaque_id("event", f"{kind}:{about}", mine),
@@ -249,7 +313,7 @@ class Push:
             # A bot's newest takes the place of its last.
             "collapse_id": sealing.opaque_id("collapse", chat.to, mine),
             "sent_at": int(self._clock()),
-            "sealed": sealing.seal(said, mine),
+            "sealed": sealed,
         }
         self._post(self._sender, relay, mine, event)
 

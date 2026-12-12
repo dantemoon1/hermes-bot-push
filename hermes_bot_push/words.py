@@ -37,6 +37,15 @@ _HANDED_OVER_INLINE = re.compile(r"([`\"'])MEDIA:[^\n]*?\1|\bMEDIA:\s*(?:`[^`\n]
     rf"~?/[^\n]*?\.(?i:{_ENDINGS})(?=[\s.,;:!?)\]]|$)|\S+)", re.M)
 # How a message from another bot opens (tools/message_agent_tool.py in hermes-agent).
 _FROM_A_BOT = re.compile(r"Message from \U0001F916 .+? \(@[^)\s]+\):\s|\[Message from agent '")
+# cron/scheduler_delivery.py's bot_chat_message. This envelope can only narrow delivery.
+# A name (even a [bot:...] tag) or anything else in the message never chooses a profile.
+_ROUTINE = re.compile(r'^\[Cronjob ".*?" output — scheduled job, not the user\.')
+_ACKNOWLEDGEMENTS = frozenset({
+    "done", "ok", "success", "completed", "completed successfully", "routine completed",
+    "no changes", "no changes detected", "nothing new", "nothing to report", "no updates",
+    "updated", "refreshed", "panel updated", "panel refreshed", "panel updated successfully",
+    "panel refreshed successfully", "refresh complete", "refresh successful",
+})
 
 
 def as_text(value: Any) -> str:
@@ -117,3 +126,12 @@ def reply(text: str) -> str:
 def is_from_a_bot(message: Any) -> bool:
     """Whether what the bot answered was another bot's, not the person's."""
     return bool(_FROM_A_BOT.match(as_text(message)))
+
+
+def is_routine(message: Any) -> bool:
+    return bool(_ROUTINE.match(as_text(message)))
+
+
+def routine_acknowledgement(body: str) -> bool:
+    """Only whole acknowledgements. 'Updated. Your flight moved.' still matters."""
+    return body == NOTHING_TO_SHOW or body.casefold().rstrip(".! ") in _ACKNOWLEDGEMENTS

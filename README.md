@@ -8,6 +8,10 @@ approval, an answer, a secret, a password or a connection. A group chat notifies
 bots needs approval. Not when you have read or answered it within a few seconds, on any device,
 and never for other chats: the terminal, Telegram, and the like.
 
+For scheduled work, have the routine deliver to its bot chat (`deliver="bot-chat"`).
+The bot’s reply can notify you there. To keep a routine quiet when nothing changed,
+ask it to return only `[SILENT]`. A refresh that only updates a file stays quiet.
+
 What a notification says is sealed on this machine, with a key only your phone has, before it
 goes anywhere. A request id, when available, stays inside those sealed words.
 

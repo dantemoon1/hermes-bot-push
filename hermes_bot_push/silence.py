@@ -20,3 +20,15 @@ def is_silence(text: str) -> bool:
 def without_trailing_marker(text: str) -> str:
     head, _, tail = text.rstrip().rpartition("\n")
     return head.rstrip() if head.strip() and is_silence(tail) else text
+
+
+def routine_silence(text: str) -> bool:
+    """Match Hermes's autonomous lane, including a marker followed by an explanation."""
+    try:
+        from gateway.response_filters import is_autonomous_silence_response
+    except ImportError:
+        # A plugin host may not expose gateway modules.
+        stripped = text.strip()
+        return (stripped.upper().startswith(tuple(m for m in _MARKERS if m.startswith("[")))
+                or is_silence(stripped.partition("\n")[0]) or is_silence(stripped.rpartition("\n")[2]))
+    return is_autonomous_silence_response(text)
