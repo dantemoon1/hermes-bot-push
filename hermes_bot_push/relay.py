@@ -121,7 +121,8 @@ class Sender:
     def _run(self) -> None:
         while (item := self._queue.get()) is not None:
             asked, url, event, answered = item
-            if self._clock() - asked > STALE_AFTER:
+            terminal = event.get("kind") == "activity" and event.get("phase") in ("finished", "failed", "stopped")
+            if self._clock() - asked > STALE_AFTER and not terminal:
                 continue
             try:
                 self.deliver(url, event, answered)

@@ -9,7 +9,12 @@ bots needs approval. Not when you have read or answered it within a few seconds,
 and never for other chats: the terminal, Telegram, and the like.
 
 What a notification says is sealed on this machine, with a key only your phone has, before it
-goes anywhere.
+goes anywhere. A request id, when available, stays inside those sealed words.
+
+For a Live Activity started on the phone, the relay also gets an opaque conversation tag,
+a time and a phase (working, waiting, finished, failed or stopped). Apple updates the activity
+with just the phase and timing. For a group, the plugin can report an approval wait but cannot
+infer when the whole group has finished.
 
 It needs Hermes 0.21.6 or later, and 0.23.4 to notify you of a bot asking for a secret. Its keys are in `~/.hermes/plugin-data/hermes-bot-push/`;
 deleting that folder unpairs every phone.
