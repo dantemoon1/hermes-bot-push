@@ -1,21 +1,22 @@
 """hermes-bot-push: where hermes-agent loads the plugin.
 
+Hermes imports this file as a package of its own, with this folder as its path and a name for each
+profile that loads it, and lets go of it and everything imported under it when it reloads its
+plugins, as after an update. So the package beside it is imported relative to it: never a copy
+of another folder (another profile's, or another version's) loaded in the same process.
+
 From hermex-push (MIT, (c) 2026 Uzair Ansar): see LICENSE.
 """
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-# The dashboard imports its API file by itself, outside this package, so what both use is a
-# package of its own found by name. Last on the path: nothing in it may hide one of Hermes's.
-_ROOT = str(Path(__file__).resolve().parent)
-if _ROOT not in sys.path:
-    sys.path.append(_ROOT)
+from .hermes_bot_push import VERSION, running
+from .hermes_bot_push.hooks import HOOKS, Push
+from .hermes_bot_push.scopes import serve_every_profile_in_host
 
-from hermes_bot_push.hooks import HOOKS, Push  # noqa: E402
-from hermes_bot_push.scopes import serve_every_profile_in_host  # noqa: E402
+_FOLDER = Path(__file__).resolve().parent
 
 
 def register(ctx) -> None:
@@ -24,7 +25,12 @@ def register(ctx) -> None:
         ctx.register_hook(name, getattr(push, name))
     # The first copy loaded serves every bot's profile that has no copy of its own.
     undo = serve_every_profile_in_host(push)
+    # Which version this copy runs, once its hooks are Hermes's (Hermes takes up none where
+    # register() fails), so the app can tell when the gateway has taken an update up, however it
+    # came to restart.
+    noted = running.note(VERSION, _FOLDER)
     if callable(getattr(ctx, "on_unload", None)):
         if undo is not None:
             ctx.on_unload(undo)
         ctx.on_unload(push.close)
+        ctx.on_unload(lambda: running.forget(noted, _FOLDER))
