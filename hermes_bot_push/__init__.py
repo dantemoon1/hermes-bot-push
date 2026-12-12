@@ -26,6 +26,6 @@ VERSION = installed_version()
 
 # The relay used unless the host names its own. While neither names one, pairing answers 409
 # and nothing is ever sent.
-RELAY_URL = "https://hermes-push.dantemoon.com"
+RELAY_URL = "https://push.hermiebot.com"
 # How a host names a relay of its own, in its environment or Hermes's .env.
 RELAY_URL_ENV = "HERMES_BOT_PUSH_RELAY_URL"
