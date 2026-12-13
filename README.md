@@ -27,4 +27,28 @@ To use a relay of your own, put its address in `~/.hermes/.env` and restart Herm
 
     HERMES_BOT_PUSH_RELAY_URL=https://push.example.com
 
+## How Hermie asks for progress
+
+General chat guidance requires plugin 0.5.0 or later, a gateway that identifies
+the client for each turn, and an app that sends the label. An app update alone
+leaves general chat unchanged on a host running plugin 0.4.0.
+
+The app announces `client.name = hermie` with `client.capabilities` on chat connections
+using the session authority. Hermes stamps the submitting client onto each turn.
+The plugin reads `ctx.turn_client()` in `pre_llm_call` and returns a short writing guide
+only for a matching turn. That label grants no permissions. The guide works without a
+paired phone. It never travels through the push relay.
+
+Quick questions can go straight to the answer. For longer work the guide encourages
+updates at meaningful milestones, then a verified result, with the detail the person
+requested. The model still chooses what to say. No extra model call, output filtering
+or stream buffering is involved. Hermes may replay model context in later turns,
+so the guide explicitly limits itself to the current turn.
+
+Without attribution, including on older gateways, the plugin leaves the prompt alone.
+A chat created by Hermie can be used by another client immediately. Never infer the
+sender from a profile, chat owner, past message or session creator. Space and routine
+requests carry their own instructions so those actions also work without the plugin.
+Scheduled deliveries and messages from other bots keep their existing handling.
+
 From [hermex-push](https://github.com/uzairansaruzi/hermex-push) by Uzair Ansar (MIT).

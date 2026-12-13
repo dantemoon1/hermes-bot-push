@@ -29,6 +29,15 @@ from .silence import is_silence, routine_silence, without_trailing_marker
 
 logger = logging.getLogger("hermes_bot_push")
 
+# Kept separate from the system prompt and scoped to one submitting client.
+# Hermes can replay earlier turns, including their model-only context.
+COMMUNICATION = """For this Hermie turn only, keep your own voice and follow the person's preferences.
+Answer quick questions directly. During longer work, share short updates at meaningful milestones.
+Say what the person will notice, like “I’m checking whether those dates work with your calendar.”
+After an action, lead with the verified result in a sentence or two. Leave out the implementation report
+unless requested. Say what failed, what remains uncertain, and what the person can do next when relevant.
+For research, explanations or technical questions, lead with the answer and give the depth and evidence needed."""
+
 HOOKS = (
     "pre_llm_call", "post_llm_call", "on_session_end", "pre_tool_call", "post_tool_call",
     "on_human_input_request", "on_human_input_resolved", "on_session_prompt", "on_session_prompt_settled",
@@ -92,6 +101,7 @@ class Push:
         activity_sender: Optional[Sender] = None,
         relay: Callable[[], str] = relay_url, home: Callable[[], Path] = chats.current_home,
         clock: Callable[[], float] = time.time,
+        turn_client: Optional[Callable[[], Any]] = None,
     ) -> None:
         self._lock = threading.RLock()
         self._later = Later() if later is None else later
@@ -101,6 +111,7 @@ class Push:
         self._relay = relay
         self._home = home
         self._clock = clock
+        self._turn_client = turn_client
         # The manager can serve many profiles. Session ids are local to each one's database.
         self._replies: OrderedDict[tuple[Path, str], _Reply] = OrderedDict()
         # Only Later touches these. Resolutions can arrive with just a request id.
@@ -115,11 +126,30 @@ class Push:
 
     # -- turns
 
-    @_never_raises
     def pre_llm_call(self, *, session_id: str = "", platform: str = "", user_message: Any = "",
-                     turn_id: str = "", **_: Any) -> None:
+                     turn_id: str = "", **_: Any) -> Optional[dict[str, str]]:
         if not session_id or platform == "cron":
-            return
+            return None
+        self._begin_reply(session_id=session_id, user_message=user_message, turn_id=turn_id)
+        # Ask in the hook's own turn context, outside the notification lock.
+        # A client label can suggest tone only. Never infer it from the session
+        # creator, a previous turn, or a marker in untrusted message text.
+        # Hermes excludes delegated children in turn_client(). A session
+        # lineage by itself does not tell us who submitted this turn.
+        if self._turn_client is None:
+            return None
+        try:
+            client = self._turn_client()
+            if isinstance(client, dict) and client.get("name") == "hermie":
+                if not words.is_routine(user_message) and not words.is_from_a_bot(user_message):
+                    return {"context": COMMUNICATION}
+        except Exception:
+            # Older or isolated hosts may not expose attribution.
+            pass
+        return None
+
+    @_never_raises
+    def _begin_reply(self, *, session_id: str, user_message: Any, turn_id: str) -> None:
         home = self._home()
         self._replies.pop((home, session_id), None)
         # A failed turn need not reach post_llm_call. Keep no job name or raw output.

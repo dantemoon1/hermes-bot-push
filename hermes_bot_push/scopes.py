@@ -45,7 +45,9 @@ def serve_every_profile(manager_class: type, push: Push) -> Optional[Callable[[]
             results = invoke(self, hook_name, **said)
             try:
                 if hook_name in HOOKS and not _has_own_copy(self, hook_name):
-                    getattr(push, hook_name)(**said)
+                    result = getattr(push, hook_name)(**said)
+                    if hook_name == "pre_llm_call" and result is not None:
+                        return [*results, result]
             except Exception as error:
                 logger.warning("hermes-bot-push: %s failed (%s)", hook_name, type(error).__name__)
             return results

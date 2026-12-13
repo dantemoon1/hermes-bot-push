@@ -20,7 +20,7 @@ _FOLDER = Path(__file__).resolve().parent
 
 
 def register(ctx) -> None:
-    push = Push()
+    push = Push(turn_client=getattr(ctx, "turn_client", None))
     for name in HOOKS:
         ctx.register_hook(name, getattr(push, name))
     # The first copy loaded serves every bot's profile that has no copy of its own.
