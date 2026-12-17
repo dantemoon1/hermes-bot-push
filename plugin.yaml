@@ -1,9 +1,9 @@
 name: hermes-bot-push
-label: Hermes Bot notifications
+label: Hermie notifications
 kind: standalone
-version: 0.5.0
+version: 0.7.0
 description: >
-  Notifications for the Hermes Bot iPhone app. When a bot answers or waits for you, its words
+  Notifications for the Hermie iPhone app. When a bot answers or waits for you, its words
   are sealed on this machine (AES-256-GCM) with a key only your phone has, and sent to a relay
   that passes them to Apple. The app sets this up by itself.
 author: The Hermes Bot authors, from hermex-push by Uzair Ansar

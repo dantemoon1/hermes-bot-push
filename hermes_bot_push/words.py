@@ -6,7 +6,7 @@ From hermex-push (MIT, (c) 2026 Uzair Ansar): see LICENSE.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Optional
 
 # The app's own words, as it shows them on a bot's row. Never what is asked: a command, a
 # path, the name of a secret or the bot's words would be on a locked phone for anyone to read.
@@ -17,13 +17,31 @@ WAITING = {
     "secret": "Waiting for a secret",
     "sudo": "Waiting for a password",
     "connect": "Waiting to connect",
+    "phone": "Waiting for your iPhone",
+    "checkout_cvc": "Waiting for card verification",
+    "vault.unlock_prompt": "Waiting to unlock wallet",
+    "vault.code": "Waiting for a verification code",
+    "vault.save_login": "Waiting to save login",
 }
 FAILED = "Couldn\u2019t finish"
 # A reply of which nothing can be shown here, such as a picture alone.
 NOTHING_TO_SHOW = "New message"
+# An order, booking, email or event, and how one went, hold amounts, addresses, order
+# numbers and cards. A locked phone shows only what kind of thing is waiting.
+REVIEW = {
+    "purchase": "Order ready to review",
+    "reservation": "Reservation ready to review",
+    "schedule": "Event ready to review",
+    "email": "Email ready to review",
+}
+UPDATE = "Update on your request"
 
 TITLE_CHARS = 80
 BODY_CHARS = 400
+# UTF-8 byte ceilings keep the sealed words and Apple's wrapper safely inside its 4 KiB payload
+# even with four-byte emoji or CJK and the longest request id.
+TITLE_BYTES = 200
+BODY_BYTES = 1200
 # Only the start of a long reply is read, since no more of it is shown.
 READ_CHARS = 8000
 
@@ -39,7 +57,7 @@ _HANDED_OVER_INLINE = re.compile(r"([`\"'])MEDIA:[^\n]*?\1|\bMEDIA:\s*(?:`[^`\n]
 _FROM_A_BOT = re.compile(r"Message from \U0001F916 .+? \(@[^)\s]+\):\s|\[Message from agent '")
 # cron/scheduler_delivery.py's bot_chat_message. This envelope can only narrow delivery.
 # A name (even a [bot:...] tag) or anything else in the message never chooses a profile.
-_ROUTINE = re.compile(r'^\[Cronjob ".*?" output — scheduled job, not the user\.')
+_ROUTINE = re.compile(r'^\[Cronjob ".*?" output — scheduled job, not the user\.', re.S)
 _ACKNOWLEDGEMENTS = frozenset({
     "done", "ok", "success", "completed", "completed successfully", "routine completed",
     "no changes", "no changes detected", "nothing new", "nothing to report", "no updates",
@@ -108,19 +126,68 @@ def _plain(text: str) -> str:
     return _STASHED.sub(lambda match: code[int(match[1])], text)
 
 
-def _clip(text: str, limit: int) -> str:
+def _clip(text: str, limit: int, max_bytes: int = 0) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "\u2026"
+    if max_bytes and len(text.encode("utf-8")) > max_bytes:
+        ellipsis = "\u2026"
+        budget = max(0, max_bytes - len(ellipsis.encode("utf-8")))
+        kept: list[str] = []
+        used = 0
+        for character in text:
+            size = len(character.encode("utf-8"))
+            if used + size > budget:
+                break
+            kept.append(character)
+            used += size
+        text = "".join(kept).rstrip() + ellipsis
+    return text
 
 
 def title(text: str) -> str:
-    return _clip(text, TITLE_CHARS)
+    return _clip(text, TITLE_CHARS, TITLE_BYTES)
 
 
 def reply(text: str) -> str:
     """A reply's first words, without its marks or the places of files."""
     text = _HANDED_OVER_INLINE.sub("", _HANDED_OVER.sub("", text[:READ_CHARS]))
-    return _clip(_plain(text), BODY_CHARS) or NOTHING_TO_SHOW
+    return _clip(_plain(text), BODY_CHARS, BODY_BYTES) or NOTHING_TO_SHOW
+
+
+# The app's own requests (ReplyActions): carrying out a card, checking on it, or changing
+# a checkout's card or address.
+_ACTION_TURN = re.compile(r"Hermie (?:action|status) ([0-9a-f]{12})(?![0-9A-Za-z_])|Hermie checkout change(?![0-9A-Za-z_])")
+# The app's Keep-in-Spaces request for a confirmed card (SpaceRequest.keepCard).
+_CARD_SPACE_TURN = re.compile(
+    r"\[Hermie Space\] Keep this confirmed [^.\n]{1,60} as a Space saved as hermie-card-([0-9a-f]{12})\.html(?![0-9A-Za-z_])"
+)
+# A card the app draws, or the result of one.
+_ACTION_REPLY = re.compile(r"::(purchase|reservation|schedule|email|outcome)\{")
+_OUTCOME_CARD = re.compile(r"::outcome\{[^}\n]*?\bid=([0-9a-f]{12})(?![0-9A-Za-z_])")
+
+
+def private(asked: Any, response: Any) -> Optional[tuple[str, str]]:
+    """For a turn about an order, booking, email, event, or kept card Space: fixed words,
+    and which card it is (12 hex characters, or empty). None for any other turn, whose
+    reply is shown as it is."""
+    asked_text = as_text(asked).lstrip()
+    turn = _ACTION_TURN.match(asked_text)
+    card_space = _CARD_SPACE_TURN.match(asked_text) if turn is None else None
+    text = as_text(response)
+    directives = [match[1] for match in _ACTION_REPLY.finditer(text)]
+    if turn is None and card_space is None and not directives:
+        return None
+    card = (turn[1] if turn and turn[1] else "") or (card_space[1] if card_space else "")
+    if not card:
+        outcome = _OUTCOME_CARD.search(text)
+        card = outcome[1] if outcome else ""
+    proposal = next((kind for kind in directives if kind in REVIEW), None)
+    return (REVIEW[proposal] if proposal else UPDATE), card
+
+
+def is_card(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{12}", value) is not None
 
 
 def is_from_a_bot(message: Any) -> bool:

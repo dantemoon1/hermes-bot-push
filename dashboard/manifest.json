@@ -1,9 +1,9 @@
 {
   "name": "hermes-bot-push",
-  "label": "Hermes Bot notifications",
-  "description": "How the Hermes Bot iPhone app turns its notifications on. Nothing to see here.",
+  "label": "Hermie notifications",
+  "description": "How the Hermie iPhone app turns its notifications on. Nothing to see here.",
   "icon": "Smartphone",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "tab": { "hidden": true },
   "entry": "dist/index.js",
   "api": "plugin_api.py"
